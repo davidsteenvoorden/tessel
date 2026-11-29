@@ -6,11 +6,11 @@ object CoreRules {
     const val STAGE = 50
 
     /** Health, before the usual boss scaling. The second form has less. */
-    const val HP_FIRST = 3000f
-    const val HP_SECOND = 1200f
+    const val HP_FIRST = 1500f
+    const val HP_SECOND = 600f
 
     /** A borrowed boss has this share of its usual health. */
-    const val ESCORT_HP = 0.4f
+    const val ESCORT_HP = 0.2f
 
     // Grid strikes.
     const val CELL = 112f

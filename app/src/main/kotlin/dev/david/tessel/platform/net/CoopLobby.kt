@@ -115,6 +115,9 @@ class CoopLobby(private val activity: ComponentActivity, private val game: GameS
         var pipe: Pipe? = null
         var token = 0L
         var tries = 0
+
+        /** It was sent this host's phone-to-phone group, so it is not sent again. */
+        var grouped = false
     }
 
     // Host side: seats 1..7, by player number once the game starts.
@@ -170,6 +173,14 @@ class CoopLobby(private val activity: ComponentActivity, private val game: GameS
     private var pendingToken = 0L
     private var earlyOn = 0L
     private var savedOffer: Wire.Offer? = null
+
+    // Phone-to-phone Wi-Fi, for phones that share no network.
+    private val group = P2pGroup(activity)
+    private var groupDetails: Wire.Group? = null
+    private var groupStarting = false
+    private val groupWaiting = ArrayList<Int>()
+    /** Joining side: asked the host for its group, so not again this game. */
+    private var groupAsked = false
 
     /**
      * Phone Wi-Fi naps between packets to save power, which adds delay in
@@ -664,6 +675,12 @@ class CoopLobby(private val activity: ComponentActivity, private val game: GameS
                         end("$hostName left the game.")
                     }
                 }
+                Wire.DIRECT_ASK -> if (hosting && playing) {
+                    val seat = seatOf(endpointId)
+                    if (seat < 0) return
+                    if (Wire.readDirectAsk(bytes)) offerDirect(seat) else offerGroup(seat)
+                }
+                Wire.GROUP -> if (!hosting && playing && directAllowed) joinGroup(Wire.readGroup(bytes))
                 Wire.VERSION_MISMATCH -> end("These phones have different versions of Tessel. Install the same one on all of them.")
                 -1, Wire.HELLO -> Unit
                 else -> game.deliver(if (hosting) seatOf(endpointId) else 0, bytes)
@@ -759,6 +776,7 @@ class CoopLobby(private val activity: ComponentActivity, private val game: GameS
             val addresses = localAddresses().map { it.address }
             if (addresses.isEmpty()) {
                 Log.d(TAG, "direct: not on a local network")
+                main.post { offerGroup(seatNo) }
                 return@execute
             }
             val offer = Wire.directOffer(token, l.port, addresses)
@@ -814,6 +832,63 @@ class CoopLobby(private val activity: ComponentActivity, private val game: GameS
         if (pipe != null) io.execute { pipe.close() }
     }
 
+    // Phone-to-phone group, host side.
+
+    /** The phone in [seatNo] shares no network with this one: make a group (once) and send it the details. */
+    private fun offerGroup(seatNo: Int) {
+        if (!directAllowed || !hosting || !playing || !group.supported) return
+        val seat = seats.getOrNull(seatNo) ?: return
+        if (!seat.connected || seat.pipe != null || seat.grouped) return
+        seat.grouped = true
+        groupDetails?.let { return sendGroup(seatNo, it) }
+        groupWaiting += seatNo
+        if (groupStarting) return
+        groupStarting = true
+        group.host(
+            onReady = { name, passphrase ->
+                groupStarting = false
+                val details = Wire.Group(name, passphrase)
+                groupDetails = details
+                for (k in groupWaiting) sendGroup(k, details)
+                groupWaiting.clear()
+            },
+            onFail = { why ->
+                groupStarting = false
+                groupWaiting.clear()
+                Log.d(TAG, "group: $why")
+            },
+        )
+    }
+
+    private fun sendGroup(seatNo: Int, details: Wire.Group) {
+        if (!playing) return
+        val to = seats.getOrNull(seatNo)?.endpoint ?: return
+        nearby.sendPayload(to, Payload.fromBytes(Wire.group(details.name, details.passphrase)))
+        Log.d(TAG, "group: sent to seat $seatNo")
+    }
+
+    // Phone-to-phone group, joining side.
+
+    /** No shared network with the host: ask it for its group, once a game. */
+    private fun askForGroup() {
+        val to = hostEndpoint ?: return
+        if (hosting || !playing || groupAsked || !group.supported) return
+        groupAsked = true
+        nearby.sendPayload(to, Payload.fromBytes(Wire.directAsk(joined = false)))
+    }
+
+    private fun joinGroup(details: Wire.Group) {
+        group.join(
+            details.name,
+            details.passphrase,
+            onJoined = {
+                val to = hostEndpoint
+                if (to != null && playing) nearby.sendPayload(to, Payload.fromBytes(Wire.directAsk(joined = true)))
+            },
+            onFail = { why -> Log.d(TAG, "group: $why") },
+        )
+    }
+
     // Direct link, joining side.
 
     /** Tries the host's addresses that share a network with this phone. Off the main thread. */
@@ -823,11 +898,14 @@ class CoopLobby(private val activity: ComponentActivity, private val game: GameS
             val targets = Direct.reachable(offer.addresses, localAddresses())
             if (targets.isEmpty()) {
                 Log.d(TAG, "direct: no shared network with the host")
+                main.post { askForGroup() }
                 return@execute
             }
             val socket = Direct.dial(targets, offer.port, offer.token, seat, ::socketFor)
             if (socket == null) {
                 Log.d(TAG, "direct: the host did not answer")
+                // Some hotspots keep their guests apart; the phones' own group gets round that.
+                main.post { askForGroup() }
                 return@execute
             }
             main.post { attachHost(offer.token, socket) }
@@ -896,6 +974,12 @@ class CoopLobby(private val activity: ComponentActivity, private val game: GameS
         for (k in 1 until MAX_PLAYERS) closePipe(k)
         closeHostPipes()
         savedOffer = null
+        group.close()
+        groupDetails = null
+        groupStarting = false
+        groupWaiting.clear()
+        groupAsked = false
+        for (s in seats) s?.grouped = false
         io.execute {
             listener?.close()
             listener = null

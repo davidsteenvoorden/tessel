@@ -9,7 +9,7 @@ import java.nio.ByteOrder
  * layout below changes; mismatched phones then refuse each other politely.
  */
 object Wire {
-    const val VERSION = 13
+    const val VERSION = 14
 
     const val HELLO = 1
     const val START = 2
@@ -35,6 +35,15 @@ object Wire {
 
     /** Host to everyone, through Nearby: the game was saved for later and this session is over. */
     const val SAVED = 11
+
+    /**
+     * Joining phone to host, through Nearby: no shared network yet ([joined]
+     * false), or it has joined the host's phone-to-phone group and can be offered again.
+     */
+    const val DIRECT_ASK = 12
+
+    /** Host to a joining phone, through Nearby: the name and passphrase of the host's phone-to-phone group. */
+    const val GROUP = 13
 
     // Actions a client asks the host for.
     const val BUY = 1
@@ -210,6 +219,30 @@ object Wire {
     }
 
     private const val MAX_OFFERED = 8
+
+    fun directAsk(joined: Boolean): ByteArray {
+        val buf = buffer(5)
+        begin(buf, DIRECT_ASK)
+        buf.put(if (joined) 1 else 0)
+        return finish(buf)
+    }
+
+    fun readDirectAsk(bytes: ByteArray): Boolean = open(bytes).get().toInt() != 0
+
+    class Group(val name: String, val passphrase: String)
+
+    fun group(name: String, passphrase: String): ByteArray {
+        val buf = buffer(8 + 2 * 64)
+        begin(buf, GROUP)
+        putString(buf, name)
+        putString(buf, passphrase)
+        return finish(buf)
+    }
+
+    fun readGroup(bytes: ByteArray): Group {
+        val buf = open(bytes)
+        return Group(getString(buf), getString(buf))
+    }
 
     fun saved(stage: Int): ByteArray {
         val buf = buffer(6)

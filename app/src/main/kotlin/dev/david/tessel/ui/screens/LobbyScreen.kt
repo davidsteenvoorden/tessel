@@ -67,6 +67,7 @@ import dev.david.tessel.ui.components.Group
 import dev.david.tessel.ui.components.NavRow
 import dev.david.tessel.ui.components.PrimaryButton
 import dev.david.tessel.ui.components.SecondaryButton
+import dev.david.tessel.ui.components.Sheet
 import dev.david.tessel.ui.components.Segmented
 import dev.david.tessel.ui.components.ToggleRow
 import dev.david.tessel.ui.components.Text
@@ -118,63 +119,66 @@ fun LobbyScreen(
         runCatching { context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
     }
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .background(c.ground)
-            .windowInsetsPadding(WindowInsets.displayCutout),
-    ) {
-        Box(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = Space.x4)) {
-            BackButton("Home", onBack, Modifier.align(Alignment.CenterStart))
-            Text("Play Together", Type.headline, c.ink, Modifier.align(Alignment.Center))
-        }
-        Box(
+    Box(Modifier.fillMaxSize()) {
+        Column(
             Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = Space.x6, vertical = Space.x2),
-            contentAlignment = Alignment.TopCenter,
+                .background(c.ground)
+                .windowInsetsPadding(WindowInsets.displayCutout),
         ) {
-            Column(Modifier.widthIn(max = 560.dp).fillMaxWidth()) {
-                when {
-                    !services -> Explain(
-                        "This phone cannot play together",
-                        "Tessel finds the other phone through Google Play services, and this phone does not have them.",
-                    )
-                    missing.isNotEmpty() -> {
-                        Explain(
-                            "Find your friends' phones",
-                            "Tessel talks straight to the other phones over Bluetooth and Wi-Fi. Nothing goes over the internet, and nothing leaves the phones in the game.",
+            Box(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = Space.x4)) {
+                BackButton("Home", onBack, Modifier.align(Alignment.CenterStart))
+                Text("Play Together", Type.headline, c.ink, Modifier.align(Alignment.Center))
+            }
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = Space.x6, vertical = Space.x2),
+                contentAlignment = Alignment.TopCenter,
+            ) {
+                Column(Modifier.widthIn(max = 560.dp).fillMaxWidth()) {
+                    when {
+                        !services -> Explain(
+                            "This phone cannot play together",
+                            "Tessel finds the other phone through Google Play services, and this phone does not have them.",
                         )
-                        Spacer(Modifier.height(Space.x5))
-                        if (!asked) {
-                            PrimaryButton("Allow", { askForPermission.launch(Readiness.permissions()) }, Modifier.fillMaxWidth())
-                        } else {
-                            Text("Without nearby-device access the phones cannot see each other. You can allow it in Settings.", Type.footnote, c.ink2)
-                            Spacer(Modifier.height(Space.x3))
-                            Row(horizontalArrangement = Arrangement.spacedBy(Space.x3)) {
-                                SecondaryButton("Ask Again", { askForPermission.launch(Readiness.permissions()) }, Modifier.weight(1f))
-                                PrimaryButton("Open Settings", { open(AndroidSettings.ACTION_APPLICATION_DETAILS_SETTINGS) }, Modifier.weight(1f))
+                        missing.isNotEmpty() -> {
+                            Explain(
+                                "Find your friends' phones",
+                                "Tessel talks straight to the other phones over Bluetooth and Wi-Fi. Nothing goes over the internet, and nothing leaves the phones in the game.",
+                            )
+                            Spacer(Modifier.height(Space.x5))
+                            if (!asked) {
+                                PrimaryButton("Allow", { askForPermission.launch(Readiness.permissions()) }, Modifier.fillMaxWidth())
+                            } else {
+                                Text("Without nearby-device access the phones cannot see each other. You can allow it in Settings.", Type.footnote, c.ink2)
+                                Spacer(Modifier.height(Space.x3))
+                                Row(horizontalArrangement = Arrangement.spacedBy(Space.x3)) {
+                                    SecondaryButton("Ask Again", { askForPermission.launch(Readiness.permissions()) }, Modifier.weight(1f))
+                                    PrimaryButton("Open Settings", { open(AndroidSettings.ACTION_APPLICATION_DETAILS_SETTINGS) }, Modifier.weight(1f))
+                                }
                             }
                         }
-                    }
-                    !bluetooth || !wifi || !location -> {
-                        Explain("Turn on Bluetooth and Wi-Fi", "Every phone needs them on. Wi-Fi does not have to be connected to a network.")
-                        Spacer(Modifier.height(Space.x5))
-                        Group(title = null) {
-                            NavRow("Bluetooth", if (bluetooth) null else { { open(AndroidSettings.ACTION_BLUETOOTH_SETTINGS) } }, value = if (bluetooth) "On" else "Off")
-                            Divider()
-                            NavRow("Wi-Fi", if (wifi) null else { { open(AndroidSettings.ACTION_WIFI_SETTINGS) } }, value = if (wifi) "On" else "Off")
-                            if (!location) {
+                        !bluetooth || !wifi || !location -> {
+                            Explain("Turn on Bluetooth and Wi-Fi", "Every phone needs them on. Wi-Fi does not have to be connected to a network.")
+                            Spacer(Modifier.height(Space.x5))
+                            Group(title = null) {
+                                NavRow("Bluetooth", if (bluetooth) null else { { open(AndroidSettings.ACTION_BLUETOOTH_SETTINGS) } }, value = if (bluetooth) "On" else "Off")
                                 Divider()
-                                NavRow("Location", { open(AndroidSettings.ACTION_LOCATION_SOURCE_SETTINGS) }, detail = "Older Android versions need it to find nearby phones.", value = "Off")
+                                NavRow("Wi-Fi", if (wifi) null else { { open(AndroidSettings.ACTION_WIFI_SETTINGS) } }, value = if (wifi) "On" else "Off")
+                                if (!location) {
+                                    Divider()
+                                    NavRow("Location", { open(AndroidSettings.ACTION_LOCATION_SOURCE_SETTINGS) }, detail = "Older Android versions need it to find nearby phones.", value = "Off")
+                                }
                             }
                         }
+                        else -> Stage(lobby, state, saved, settings)
                     }
-                    else -> Stage(lobby, state, saved, settings)
                 }
             }
         }
+        NfcAsk(ready = services && missing.isEmpty() && bluetooth && wifi && location)
     }
 }
 
@@ -466,5 +470,53 @@ private fun FoundRow(game: FoundGame, onClick: () -> Unit) {
     ) {
         Text(game.name, Type.body, c.ink, Modifier.weight(1f), maxLines = 1)
         Text(game.code, Type.headline.merge(Type.numbers).copy(letterSpacing = 0.08.em), c.ink)
+    }
+}
+
+/** Asked once per app start: NFC off on a phone that has it. */
+private object NfcAskMemo {
+    var answered = false
+}
+
+/**
+ * A sheet offering to turn on NFC for tap to join. Android does not let an app
+ * switch NFC itself, so Turn On opens the switch in system settings.
+ */
+@Composable
+private fun NfcAsk(ready: Boolean) {
+    val c = Theme.colors
+    val context = LocalContext.current
+    var nfc by remember { mutableStateOf(TapReader.state(context)) }
+    var answered by remember { mutableStateOf(NfcAskMemo.answered) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            nfc = TapReader.state(context)
+            delay(1000)
+        }
+    }
+    val close = {
+        NfcAskMemo.answered = true
+        answered = true
+    }
+    Sheet(visible = ready && !answered && nfc == NfcState.OFF, onDismiss = close) {
+        Column(Modifier.padding(Space.x6)) {
+            Text("Turn On NFC?", Type.title2, c.ink)
+            Spacer(Modifier.height(Space.x2))
+            Text("With NFC on, you can join a friend's game by holding your phones back to back. No code to type.", Type.subhead, c.ink2)
+            Spacer(Modifier.height(Space.x5))
+            Row(horizontalArrangement = Arrangement.spacedBy(Space.x3)) {
+                SecondaryButton("Not Now", close, Modifier.weight(1f))
+                PrimaryButton(
+                    "Turn On",
+                    {
+                        close()
+                        runCatching {
+                            context.startActivity(Intent(AndroidSettings.ACTION_NFC_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        }
+                    },
+                    Modifier.weight(1f),
+                )
+            }
+        }
     }
 }
