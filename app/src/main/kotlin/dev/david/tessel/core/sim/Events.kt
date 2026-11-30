@@ -77,5 +77,8 @@ class Events(private val capacity: Int = 512) {
 
         /** The Core went from its first form to its second. */
         const val CORE_CHANGE = 19
+
+        /** A hit on player [a] missed, thanks to Dodge. */
+        const val DODGED = 20
     }
 }

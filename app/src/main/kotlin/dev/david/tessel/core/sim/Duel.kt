@@ -1,20 +1,61 @@
 package dev.david.tessel.core.sim
 
+import dev.david.tessel.core.content.Upgrades
+
 /** What the host picks for a duel. Every number a player can choose is here. */
 class DuelSetup(
     /** Rounds a player has to win. */
     val target: Int,
     /** Health pips everyone starts each round with. */
     val hp: Int,
-    /** 0 to [POWERS] - 1: how much shooting upgrade everyone starts with. */
-    val power: Int,
+    /** Upgrade levels each player may spend on their loadout, or [UNLIMITED]. */
+    val budget: Int,
 ) {
+    /** Each player's chosen upgrade levels, by player number. Filled in by the lobby before the start. */
+    val loadouts = Array(MAX_PLAYERS) { IntArray(Upgrades.count) }
+
     companion object {
         val TARGETS = intArrayOf(1, 2, 3, 5)
         val HEALTH = intArrayOf(1, 3, 5, 8)
-        val POWER_NAMES = arrayOf("None", "Light", "Medium", "Heavy")
-        val POWERS get() = POWER_NAMES.size
-        val DEFAULT = DuelSetup(target = 2, hp = 5, power = 0)
+        const val UNLIMITED = -1
+        val BUDGETS = intArrayOf(0, 5, 10, 20, 40, UNLIMITED)
+        val BUDGET_NAMES = arrayOf("None", "5", "10", "20", "40", "Any")
+        val DEFAULT = DuelSetup(target = 2, hp = 5, budget = 10)
+    }
+}
+
+/** A duel loadout: the upgrades that matter between players, one point per level. */
+object Loadout {
+    /** Damage, Wealth, Magnet, Critical Hit and Knockback do nothing in a duel, so they are left out. */
+    val UPGRADES = intArrayOf(
+        Upgrades.FIRE_RATE, Upgrades.MULTISHOT, Upgrades.VELOCITY, Upgrades.PIERCE, Upgrades.RANGE,
+        Upgrades.SPEED, Upgrades.MAX_HEALTH, Upgrades.CALIBER, Upgrades.DODGE, Upgrades.REGEN,
+    )
+
+    fun allowed(u: Int) = UPGRADES.contains(u)
+
+    fun spent(levels: IntArray): Int {
+        var n = 0
+        for (u in UPGRADES) n += levels[u]
+        return n
+    }
+
+    fun left(levels: IntArray, budget: Int) = if (budget == DuelSetup.UNLIMITED) Int.MAX_VALUE else budget - spent(levels)
+
+    /** Drops levels nobody may have here, caps each at its maximum, then trims from the end until it fits [budget]. */
+    fun clamp(levels: IntArray, budget: Int) {
+        for (u in levels.indices) {
+            levels[u] = if (allowed(u)) levels[u].coerceIn(0, Upgrades.of(u).maxLevel) else 0
+        }
+        if (budget == DuelSetup.UNLIMITED) return
+        var over = spent(levels) - budget
+        for (k in UPGRADES.indices.reversed()) {
+            if (over <= 0) break
+            val u = UPGRADES[k]
+            val cut = minOf(over, levels[u])
+            levels[u] -= cut
+            over -= cut
+        }
     }
 }
 

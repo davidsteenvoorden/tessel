@@ -10,6 +10,7 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
 import dev.david.tessel.core.content.Balance
+import dev.david.tessel.core.content.Looks
 import dev.david.tessel.core.content.CoreRules
 import dev.david.tessel.core.sim.CoreFight
 import dev.david.tessel.core.sim.ARENA_H
@@ -84,7 +85,7 @@ class Renderer(private val density: Float, palette: Palette) {
     }
 
     /** [me] is the player this phone controls; everyone else is drawn as a teammate. */
-    fun draw(canvas: Canvas, w: World, blend: Float, view: Viewport, shards: Shards, move: StickView, aim: StickView, me: Int) {
+    fun draw(canvas: Canvas, w: World, blend: Float, view: Viewport, shards: Shards, move: StickView, aim: StickView, me: Int, looks: IntArray? = null) {
         // Only shows on screens that are not 20:9; marks where the arena stops.
         canvas.drawColor(palette.surface)
         fill.color = palette.ground
@@ -102,6 +103,7 @@ class Renderer(private val density: Float, palette: Palette) {
             if (!w.players.present[p]) continue
             when {
                 !w.players.alive(p) -> drawDowned(canvas, w, p, blend, view)
+                looks != null -> drawLook(canvas, w, p, blend, view, looks[p])
                 p == me -> drawPlayer(canvas, w, p, blend, view)
                 else -> drawPartner(canvas, w, p, blend, view)
             }
@@ -414,6 +416,45 @@ class Renderer(private val density: Float, palette: Palette) {
         canvas.restore()
     }
 
+    /** A player in a game with others, in the look they picked: their fill, a lit facet and their outline. */
+    private fun drawLook(canvas: Canvas, w: World, p: Int, blend: Float, view: Viewport, look: Int) {
+        val pl = w.players
+        val x = view.screenX(lerp(pl.prevX[p], pl.x[p], blend))
+        val y = view.screenY(lerp(pl.prevY[p], pl.y[p], blend))
+        val r = Balance.PLAYER_RADIUS * view.scale
+        val hurt = pl.hurt[p] > 0
+        val alpha = if (pl.invuln[p] > 0 && !hurt) GRACE_ALPHA else 255
+        val shape = Looks.shape(look)
+        val body = if (hurt) palette.danger else Looks.SWATCHES[Looks.fill(look)]
+        val facet = if (hurt) palette.danger else mix(body, WHITE, LOOK_FACET)
+        val edge = if (hurt) palette.danger else Looks.SWATCHES[Looks.outline(look)]
+
+        line.strokeCap = Paint.Cap.ROUND
+        line.color = edge
+        line.alpha = alpha
+        line.strokeWidth = r * 0.5f
+        canvas.drawLine(x + pl.aimX[p] * r * 0.5f, y + pl.aimY[p] * r * 0.5f, x + pl.aimX[p] * r * 1.2f, y + pl.aimY[p] * r * 1.2f, line)
+
+        val k = r / PATH_UNIT
+        canvas.save()
+        canvas.translate(x, y)
+        canvas.scale(k, k)
+        fill.color = body
+        fill.alpha = alpha
+        canvas.drawPath(LookArt.bodies[shape], fill)
+        fill.color = facet
+        fill.alpha = alpha
+        canvas.drawPath(LookArt.facets[shape], fill)
+        fill.alpha = 255
+        line.strokeCap = Paint.Cap.BUTT
+        line.color = edge
+        line.alpha = alpha
+        line.strokeWidth = LOOK_EDGE * PATH_UNIT
+        canvas.drawPath(LookArt.bodies[shape], line)
+        line.alpha = 255
+        canvas.restore()
+    }
+
     /** A player at zero health: an empty outline, filling up as the partner revives them. */
     private fun drawDowned(canvas: Canvas, w: World, p: Int, blend: Float, view: Viewport) {
         val pl = w.players
@@ -474,6 +515,8 @@ class Renderer(private val density: Float, palette: Palette) {
         const val HELD_ALPHA = 140
         const val HINT_ALPHA = 46
         const val GRACE_ALPHA = 120
+        const val LOOK_FACET = 0.3f
+        const val LOOK_EDGE = 0.16f
         const val STREAK = 7f
         const val DEGREES = (180.0 / PI).toFloat()
         const val SHIELD_ALPHA = 110

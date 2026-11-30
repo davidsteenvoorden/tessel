@@ -5,6 +5,7 @@ import dev.david.tessel.core.content.Bestiary
 import dev.david.tessel.core.sim.ARENA_H
 import dev.david.tessel.core.sim.ARENA_W
 import dev.david.tessel.core.sim.BulletPool
+import dev.david.tessel.core.sim.Clash
 import dev.david.tessel.core.sim.Events
 import dev.david.tessel.core.sim.GRAZE
 import dev.david.tessel.core.sim.HOSTILE_TICKS
@@ -255,6 +256,13 @@ class ClientSession(val me: Int, private var players: Int, private val send: (By
         pilot.cull(view, reports)
         for (k in before until reports.hits) landed(s, reports.hitId[k], reports.hitX[k], reports.hitY[k])
         flyGhosts()
+        if (s.duel) {
+            // Shots from different players cancel, the same way the host has it.
+            Clash.run(pilot.shots, ghosts)
+            Clash.run(ghosts, ghosts)
+            pilot.shots.sweep()
+            ghosts.sweep()
+        }
         if (localInvuln > 0) localInvuln--
         if (localHurt > 0) localHurt--
         if (s.hp[me] > 0 && !s.invuln[me] && localInvuln == 0) checkHurt()

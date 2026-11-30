@@ -25,6 +25,9 @@ object Balance {
     /** Speed a hit adds to an enemy of mass 1. */
     const val KNOCKBACK = 140f
 
+    /** Critical Hit: how much a lucky bullet multiplies its damage. */
+    const val CRIT_MULTIPLIER = 2f
+
     /** Getting hit pushes nearby enemies away, so the player is not hit again the moment the grace period ends. */
     const val HIT_SHOVE = 320f
     const val HIT_SHOVE_RADIUS = 110f

@@ -98,4 +98,40 @@ class UpgradeEffectTest {
         repeat(TICK_HZ) { world.step(inputs) }
         assertEquals(1, world.players.coins[0])
     }
+
+    @Test
+    fun regenerationHealsAPipOverTime() {
+        world.players.levels[0][Upgrades.REGEN] = 8
+        world.players.hp[0] = 1
+        val every = Upgrades.regenSeconds(8)
+        repeat(((every + 0.5f) * TICK_HZ).toInt()) { world.step(inputs) }
+        assertEquals(2, world.players.hp[0])
+    }
+
+    @Test
+    fun dodgeMakesSomeHitsMiss() {
+        world.players.levels[0][Upgrades.DODGE] = Upgrades.of(Upgrades.DODGE).maxLevel
+        world.players.maxHp[0] = 10_000
+        world.players.hp[0] = 10_000
+        repeat(400) {
+            world.players.invuln[0] = 0
+            world.hurtPlayer(0, Cause.touch(Bestiary.DOT), 1)
+        }
+        // A 32% chance to dodge: about 272 of 400 hits land.
+        val taken = 10_000 - world.players.hp[0]
+        assertTrue("took $taken", taken in 220..330)
+    }
+
+    @Test
+    fun knockbackShovesHarder() {
+        val px = world.players.x[0]
+        val py = world.players.y[0]
+        val a = world.spawnEnemy(Bestiary.DOT, px + 200f, py)
+        world.damageEnemy(a, 0.01f, 1f, 0f, 0)
+        val plain = world.enemies.kx[a]
+        world.enemies.kx[a] = 0f
+        world.players.levels[0][Upgrades.KNOCKBACK] = 4
+        world.damageEnemy(a, 0.01f, 1f, 0f, 0)
+        assertEquals(plain * 2f, world.enemies.kx[a], 1e-3f)
+    }
 }

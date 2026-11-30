@@ -1,5 +1,6 @@
 package dev.david.tessel.core.net
 
+import dev.david.tessel.core.content.Looks
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -9,7 +10,7 @@ import java.nio.ByteOrder
  * layout below changes; mismatched phones then refuse each other politely.
  */
 object Wire {
-    const val VERSION = 14
+    const val VERSION = 15
 
     const val HELLO = 1
     const val START = 2
@@ -44,6 +45,9 @@ object Wire {
 
     /** Host to a joining phone, through Nearby: the name and passphrase of the host's phone-to-phone group. */
     const val GROUP = 13
+
+    /** Joining phone to host, through Nearby, in the lobby: its look, status and loadout. */
+    const val PROFILE = 14
 
     // Actions a client asks the host for.
     const val BUY = 1
@@ -146,18 +150,86 @@ object Wire {
         return Start(buf.get().toInt(), buf.get().toInt(), buf.get().toInt())
     }
 
-    fun roster(names: List<String>): ByteArray {
-        val buf = buffer(8 + names.size * 64)
+    /** Everyone in the lobby by player number, host first, with how they look and whether they are ready, and the duel rules. */
+    class Roster(
+        val names: List<String>,
+        val looks: IntArray,
+        val statuses: IntArray,
+        /** The receiving phone's place in [names]. */
+        val you: Int,
+        val duel: Boolean,
+        val rounds: Int,
+        val health: Int,
+        val budget: Int,
+    )
+
+    fun roster(r: Roster): ByteArray {
+        val buf = buffer(16 + r.names.size * 70)
         begin(buf, ROSTER)
-        buf.put(names.size.toByte())
-        for (n in names) putString(buf, n)
+        buf.put(r.names.size.toByte())
+        for (k in r.names.indices) {
+            putString(buf, r.names[k])
+            putLook(buf, r.looks[k])
+            buf.put(r.statuses[k].toByte())
+        }
+        buf.put(r.you.toByte())
+        buf.put(if (r.duel) 1 else 0)
+        buf.put(r.rounds.toByte())
+        buf.put(r.health.toByte())
+        buf.put(r.budget.toByte())
         return finish(buf)
     }
 
-    fun readRoster(bytes: ByteArray): List<String> {
+    fun readRoster(bytes: ByteArray): Roster {
         val buf = open(bytes)
         val n = buf.get().toInt().coerceIn(0, 16)
-        return List(n) { getString(buf) }
+        val names = ArrayList<String>(n)
+        val looks = IntArray(n)
+        val statuses = IntArray(n)
+        for (k in 0 until n) {
+            names += getString(buf)
+            looks[k] = getLook(buf)
+            statuses[k] = buf.get().toInt()
+        }
+        return Roster(names, looks, statuses, buf.get().toInt(), buf.get().toInt() != 0, buf.get().toInt(), buf.get().toInt(), buf.get().toInt())
+    }
+
+    /** A joining phone's choices in the lobby: its look, whether it is ready, and its duel loadout. */
+    class Profile(val look: Int, val status: Int, val loadout: IntArray)
+
+    fun profile(look: Int, status: Int, loadout: IntArray): ByteArray {
+        val buf = buffer(10 + loadout.size)
+        begin(buf, PROFILE)
+        putLook(buf, look)
+        buf.put(status.toByte())
+        buf.put(loadout.size.toByte())
+        for (v in loadout) buf.put(v.coerceIn(0, 127).toByte())
+        return finish(buf)
+    }
+
+    fun readProfile(bytes: ByteArray, upgrades: Int): Profile {
+        val buf = open(bytes)
+        val look = getLook(buf)
+        val status = buf.get().toInt()
+        val n = buf.get().toInt().coerceAtLeast(0)
+        val loadout = IntArray(upgrades)
+        for (k in 0 until n) {
+            val v = buf.get().toInt()
+            if (k < upgrades) loadout[k] = v
+        }
+        return Profile(look, status, loadout)
+    }
+
+    private fun putLook(buf: ByteBuffer, look: Int) {
+        buf.put(Looks.shape(look).toByte())
+        buf.put(Looks.fill(look).toByte())
+        buf.put(Looks.outline(look).toByte())
+    }
+
+    private fun getLook(buf: ByteBuffer): Int {
+        val shape = buf.get().toInt()
+        val fill = buf.get().toInt()
+        return Looks.pack(shape, fill, buf.get().toInt())
     }
 
     fun action(kind: Int, arg: Int = 0): ByteArray {

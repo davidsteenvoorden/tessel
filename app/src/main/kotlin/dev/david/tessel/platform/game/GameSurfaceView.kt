@@ -19,6 +19,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import dev.david.tessel.core.content.Bestiary
 import dev.david.tessel.core.content.Difficulty
+import dev.david.tessel.core.content.Looks
 import dev.david.tessel.core.content.Perks
 import dev.david.tessel.core.content.Scoring
 import dev.david.tessel.core.content.Upgrades
@@ -118,6 +119,9 @@ class GameSurfaceView(context: Context) : SurfaceView(context), SurfaceHolder.Ca
 
     /** Co-op names by player number, for the statistics. Set by the lobby before a run. */
     @Volatile var names: List<String> = emptyList()
+
+    /** Co-op and duel looks by player number, packed as in [Looks]. Set by the lobby before a run; solo never uses them. */
+    @Volatile var looks: IntArray = IntArray(MAX_PLAYERS) { Looks.starting(it) }
 
     /**
      * Host of a co-op run: called on the game thread with each fresh
@@ -744,7 +748,7 @@ class GameSurfaceView(context: Context) : SurfaceView(context), SurfaceHolder.Ca
                     homeDrawn = true
                 } else {
                     homeDrawn = false
-                    renderer.draw(canvas, shown, blend, viewport, shards, moveView, aimView, me)
+                    renderer.draw(canvas, shown, blend, viewport, shards, moveView, aimView, me, if (shown.playerCount > 1) looks else null)
                     val inset = cutout
                     hud.names = names
                     hud.draw(canvas, shown, renderer.palette, inset.left, inset.top, inset.right, me, now)

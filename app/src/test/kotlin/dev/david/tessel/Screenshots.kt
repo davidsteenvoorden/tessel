@@ -19,6 +19,16 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performScrollTo
 import dev.david.tessel.core.content.Bestiary
+import dev.david.tessel.core.content.Looks
+import dev.david.tessel.core.content.LobbyStatus
+import dev.david.tessel.platform.net.Member
+import dev.david.tessel.platform.net.Party
+import dev.david.tessel.ui.screens.CustomizePage
+import dev.david.tessel.ui.screens.MemberRow
+import dev.david.tessel.ui.screens.MyCharacter
+import dev.david.tessel.ui.screens.statusLabel
+import androidx.compose.foundation.background
+import dev.david.tessel.ui.theme.Theme
 import dev.david.tessel.core.content.Difficulty
 import dev.david.tessel.core.content.Upgrades
 import dev.david.tessel.core.sim.Bot
@@ -227,6 +237,50 @@ class Screenshots {
         // And how a slow Bluetooth link reads, for checking rather than the README.
         scene.hud.link(180, 2)
         save(draw(scene, Palette.Light, me = 0), "slow-link.png", checks)
+        // The same team in the looks they picked, on both floors.
+        val looks = IntArray(MAX_PLAYERS) { Looks.pack(it % Looks.SHAPES.size, (it * 3 + 2) % Looks.SWATCHES.size, if (it % 2 == 0) 0 else 1) }
+        for ((pal, name) in listOf(Palette.Light to "looks-light.png", Palette.Dark to "looks-dark.png")) {
+            val lit = Scene(players = 4, stage = 12, seed = 412, palette = pal, density = density)
+            lit.play(22f)
+            settle(lit)
+            val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            lit.renderer.draw(Canvas(bmp), lit.world, 1f, Viewport().apply { fit(width, height) }, lit.shards, StickView(), StickView(), 0, looks)
+            save(bmp, name, checks)
+        }
+    }
+
+    @Test
+    fun lobbyAndCustomize() {
+        val members = listOf(
+            Member("A71", Looks.pack(0, 8, 1), LobbyStatus.READY),
+            Member("Pixel", Looks.pack(3, 3, 0), LobbyStatus.CUSTOMIZING),
+            Member("Tab", Looks.pack(4, 11, 1), LobbyStatus.NOT_READY),
+        )
+        val party = Party(
+            members = members, me = 1, duel = true, budget = 2, myLook = members[1].look,
+            myLoadout = List(Upgrades.count) { if (it == Upgrades.MULTISHOT) 3 else if (it == Upgrades.SPEED) 2 else 0 },
+        )
+        var page by mutableStateOf(0)
+        compose.setContent {
+            TesselTheme {
+                if (page == 0) {
+                    androidx.compose.foundation.layout.Column(Modifier.fillMaxSize().background(Theme.colors.ground).padding(24.dp)) {
+                        MyCharacter("Pixel", party.myLook) {}
+                        members.forEachIndexed { i, m -> MemberRow(m.look, m.name, if (i == 0) "Host" else statusLabel(m.status), strong = m.status == LobbyStatus.READY) }
+                    }
+                } else {
+                    CustomizePage(party, {}, { _, _ -> }, {})
+                }
+            }
+        }
+        compose.mainClock.advanceTimeBy(1000)
+        save(compose.onRoot().captureToImage().asAndroidBitmap(), "lobby-members.png", checks)
+        page = 1
+        compose.mainClock.advanceTimeBy(1000)
+        save(compose.onRoot().captureToImage().asAndroidBitmap(), "customize.png", checks)
+        compose.onNodeWithText("Points left").performScrollTo()
+        compose.mainClock.advanceTimeBy(1000)
+        save(compose.onRoot().captureToImage().asAndroidBitmap(), "customize-loadout.png", checks)
     }
 
     @Test

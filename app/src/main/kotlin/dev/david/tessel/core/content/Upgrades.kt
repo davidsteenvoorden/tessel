@@ -25,6 +25,10 @@ object Upgrades {
     const val WEALTH = 8
     const val MAGNET = 9
     const val CALIBER = 10
+    const val CRIT = 11
+    const val REGEN = 12
+    const val KNOCKBACK = 13
+    const val DODGE = 14
 
     private val defs = arrayOf(
         UpgradeDef("Damage", "+15% damage per bullet", basePrice = 15, maxLevel = 25, step = 0.15f),
@@ -38,6 +42,10 @@ object Upgrades {
         UpgradeDef("Wealth", "+15% coin value", basePrice = 25, maxLevel = 10, step = 0.15f),
         UpgradeDef("Magnet", "+25% coin pickup reach", basePrice = 8, maxLevel = 8, step = 0.25f),
         UpgradeDef("Caliber", "+15% bullet size", basePrice = 12, maxLevel = 8, step = 0.15f),
+        UpgradeDef("Critical Hit", "+4% chance a bullet deals double damage", basePrice = 30, maxLevel = 10, step = 0.04f),
+        UpgradeDef("Regeneration", "Heal one pip every so often, quicker each level", basePrice = 35, maxLevel = 8, step = 1f),
+        UpgradeDef("Knockback", "+25% shove on the enemies you hit", basePrice = 10, maxLevel = 8, step = 0.25f),
+        UpgradeDef("Dodge", "+4% chance a hit on you misses", basePrice = 30, maxLevel = 8, step = 0.04f),
     )
 
     val count get() = defs.size
@@ -63,11 +71,19 @@ object Upgrades {
             WEALTH -> "${pct(defs[id].step)} coin value"
             MAGNET -> "${pct(defs[id].step)} coin pickup reach"
             CALIBER -> "${pct(defs[id].step)} bullet size"
+            CRIT -> "${pct(defs[id].step)} chance of double damage"
+            KNOCKBACK -> "${pct(defs[id].step)} shove on enemies you hit"
+            DODGE -> "${pct(defs[id].step)} chance a hit misses"
             else -> defs[id].blurb
         }
     }
 
     fun of(id: Int) = defs[id]
+
+    /** Regeneration: seconds between healed pips at [level], or 0 for none. */
+    fun regenSeconds(level: Int) = if (level <= 0) 0f else REGEN_FIRST - REGEN_STEP * (level - 1)
+    private const val REGEN_FIRST = 30f
+    private const val REGEN_STEP = 2.5f
 
     /**
      * Each level costs 30% more than the one before, and everything costs

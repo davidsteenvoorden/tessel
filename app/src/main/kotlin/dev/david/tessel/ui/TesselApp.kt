@@ -1,6 +1,7 @@
 package dev.david.tessel.ui
 
 import androidx.activity.compose.BackHandler
+import dev.david.tessel.core.content.LobbyStatus
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -438,6 +439,7 @@ fun TesselApp(
             settingsOpen -> settingsOpen = false
             statsOpen -> statsOpen = false
             playOpen -> playOpen = false
+            lobbyOpen && lobby.party.value.myStatus == LobbyStatus.CUSTOMIZING -> lobby.setStatus(LobbyStatus.NOT_READY)
             lobbyOpen -> {
                 lobby.leave()
                 lobbyOpen = false

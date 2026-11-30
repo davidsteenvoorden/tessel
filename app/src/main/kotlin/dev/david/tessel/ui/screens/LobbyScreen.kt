@@ -5,6 +5,16 @@ import android.net.Uri
 import android.provider.Settings as AndroidSettings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.runtime.collectAsState
+import dev.david.tessel.core.content.LobbyStatus
+import dev.david.tessel.core.content.Looks
+import dev.david.tessel.platform.net.Party
+import dev.david.tessel.ui.theme.Springs
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -98,6 +108,7 @@ fun LobbyScreen(
     var wifi by remember { mutableStateOf(Readiness.wifiOn(context)) }
     var location by remember { mutableStateOf(Readiness.locationOk(context)) }
     val services = remember { Readiness.playServices(context) }
+    val party by lobby.party.collectAsState()
 
     // Radios and permissions can change in system settings while this screen waits.
     LaunchedEffect(Unit) {
@@ -173,17 +184,24 @@ fun LobbyScreen(
                                 }
                             }
                         }
-                        else -> Stage(lobby, state, saved, settings)
+                        else -> Stage(lobby, state, saved, settings, party)
                     }
                 }
             }
         }
         NfcAsk(ready = services && missing.isEmpty() && bluetooth && wifi && location)
+        AnimatedVisibility(
+            visible = party.myStatus == LobbyStatus.CUSTOMIZING && (state is LobbyState.Hosting || state is LobbyState.Joined),
+            enter = slideInHorizontally(Springs.ui()) { it } + fadeIn(Springs.ui()),
+            exit = slideOutHorizontally(Springs.ui()) { it } + fadeOut(Springs.ui()),
+        ) {
+            CustomizePage(party, lobby::setLook, lobby::setLoadout) { lobby.setStatus(LobbyStatus.NOT_READY) }
+        }
     }
 }
 
 @Composable
-private fun Stage(lobby: CoopLobby, state: LobbyState, saved: Checkpoint?, settings: Settings) {
+private fun Stage(lobby: CoopLobby, state: LobbyState, saved: Checkpoint?, settings: Settings, party: Party) {
     val c = Theme.colors
     val context = LocalContext.current
     var nfc by remember { mutableStateOf(TapReader.state(context)) }
@@ -253,48 +271,51 @@ private fun Stage(lobby: CoopLobby, state: LobbyState, saved: Checkpoint?, setti
                 )
                 Spacer(Modifier.height(Space.x5))
                 PrimaryButton("Continue", { lobby.start(settings.difficulty) }, Modifier.fillMaxWidth(), enabled = resume.filled.any { it })
-            } else if (state.players.isEmpty()) {
-                WaitingLine("Waiting for players. Up to seven can join.")
             } else {
-                Group(title = "Players") {
-                    PlayerRow(lobby.myName, "Host")
-                    state.players.forEach { name ->
-                        Divider()
-                        PlayerRow(name, null)
-                    }
-                }
+                MyCharacter(lobby.myName, party.myLook) { lobby.setStatus(LobbyStatus.CUSTOMIZING) }
                 Spacer(Modifier.height(Space.x4))
-                var duel by rememberSaveable { mutableStateOf(false) }
-                var rounds by rememberSaveable { mutableIntStateOf(1) }
-                var health by rememberSaveable { mutableIntStateOf(2) }
-                var power by rememberSaveable { mutableIntStateOf(0) }
-                Group(title = null) {
-                    ToggleRow("Duel", duel, { duel = it }, detail = "No enemies. Players shoot each other, last one standing takes the round.")
-                }
-                Spacer(Modifier.height(Space.x3))
-                if (duel) {
-                    Text("Rounds to win", Type.footnote.copy(fontWeight = FontWeight.SemiBold), c.ink2, Modifier.padding(start = Space.x1))
-                    Spacer(Modifier.height(Space.x1))
-                    Segmented(DuelSetup.TARGETS.map { "$it" }, rounds, { rounds = it })
-                    Spacer(Modifier.height(Space.x3))
-                    Text("Health each round", Type.footnote.copy(fontWeight = FontWeight.SemiBold), c.ink2, Modifier.padding(start = Space.x1))
-                    Spacer(Modifier.height(Space.x1))
-                    Segmented(DuelSetup.HEALTH.map { "$it" }, health, { health = it })
-                    Spacer(Modifier.height(Space.x3))
-                    Text("Starting upgrades for everyone", Type.footnote.copy(fontWeight = FontWeight.SemiBold), c.ink2, Modifier.padding(start = Space.x1))
-                    Spacer(Modifier.height(Space.x1))
-                    Segmented(DuelSetup.POWER_NAMES.toList(), power, { power = it })
+                if (party.members.size <= 1) {
+                    WaitingLine("Waiting for players. Up to seven can join.")
                 } else {
-                    Text(
-                        "${settings.difficulty.blurb} More players bring more enemies. Difficulty is chosen in Play.",
-                        Type.footnote,
-                        c.ink3,
-                        Modifier.padding(start = Space.x1),
-                    )
+                    val others = party.members.drop(1)
+                    val ready = others.count { it.status == LobbyStatus.READY }
+                    Group(title = "Players", footer = "$ready of ${others.size} ready. You can start whenever you like.") {
+                        party.members.forEachIndexed { i, m ->
+                            if (i > 0) Divider()
+                            MemberRow(m.look, m.name, if (i == 0) "Host" else statusLabel(m.status), strong = i > 0 && m.status == LobbyStatus.READY)
+                        }
+                    }
+                    Spacer(Modifier.height(Space.x4))
+                    fun duel(on: Boolean = party.duel, rounds: Int = party.rounds, health: Int = party.health, budget: Int = party.budget) =
+                        lobby.setDuel(on, rounds, health, budget)
+                    Group(title = null) {
+                        ToggleRow("Duel", party.duel, { duel(on = it) }, detail = "No enemies. Players shoot each other, last one standing takes the round. Shots that meet cancel out.")
+                    }
+                    Spacer(Modifier.height(Space.x3))
+                    if (party.duel) {
+                        Text("Rounds to win", Type.footnote.copy(fontWeight = FontWeight.SemiBold), c.ink2, Modifier.padding(start = Space.x1))
+                        Spacer(Modifier.height(Space.x1))
+                        Segmented(DuelSetup.TARGETS.map { "$it" }, party.rounds, { duel(rounds = it) })
+                        Spacer(Modifier.height(Space.x3))
+                        Text("Health each round", Type.footnote.copy(fontWeight = FontWeight.SemiBold), c.ink2, Modifier.padding(start = Space.x1))
+                        Spacer(Modifier.height(Space.x1))
+                        Segmented(DuelSetup.HEALTH.map { "$it" }, party.health, { duel(health = it) })
+                        Spacer(Modifier.height(Space.x3))
+                        Text("Loadout points for everyone", Type.footnote.copy(fontWeight = FontWeight.SemiBold), c.ink2, Modifier.padding(start = Space.x1))
+                        Spacer(Modifier.height(Space.x1))
+                        Segmented(DuelSetup.BUDGET_NAMES.toList(), party.budget, { duel(budget = it) })
+                        Text("Each player spends them on their own upgrades in Customize.", Type.footnote, c.ink3, Modifier.padding(start = Space.x1, top = Space.x2))
+                    } else {
+                        Text(
+                            "${settings.difficulty.blurb} More players bring more enemies. Difficulty is chosen in Play.",
+                            Type.footnote,
+                            c.ink3,
+                            Modifier.padding(start = Space.x1),
+                        )
+                    }
+                    Spacer(Modifier.height(Space.x5))
+                    PrimaryButton("Start", { lobby.start(settings.difficulty) }, Modifier.fillMaxWidth())
                 }
-                Spacer(Modifier.height(Space.x5))
-                val setup = if (duel) DuelSetup(DuelSetup.TARGETS[rounds], DuelSetup.HEALTH[health], power) else null
-                PrimaryButton("Start", { lobby.start(settings.difficulty, setup) }, Modifier.fillMaxWidth())
             }
         }
 
@@ -326,11 +347,34 @@ private fun Stage(lobby: CoopLobby, state: LobbyState, saved: Checkpoint?, setti
 
         is LobbyState.Joined -> {
             Explain("In ${state.host}'s game", "")
+            Spacer(Modifier.height(Space.x4))
+            MyCharacter(lobby.myName, party.myLook) { lobby.setStatus(LobbyStatus.CUSTOMIZING) }
             Spacer(Modifier.height(Space.x3))
+            if (party.myStatus == LobbyStatus.READY) {
+                SecondaryButton("Not Ready", { lobby.setStatus(LobbyStatus.NOT_READY) }, Modifier.fillMaxWidth())
+            } else {
+                PrimaryButton("Ready", { lobby.setStatus(LobbyStatus.READY) }, Modifier.fillMaxWidth())
+            }
+            Spacer(Modifier.height(Space.x4))
+            if (party.duel) {
+                val points = if (party.budgetPoints == DuelSetup.UNLIMITED) "any number of" else "${party.budgetPoints}"
+                Text(
+                    "Duel: first to ${DuelSetup.TARGETS[party.rounds]}, ${DuelSetup.HEALTH[party.health]} health a round, $points loadout points. Set your loadout in Customize.",
+                    Type.footnote,
+                    c.ink2,
+                    Modifier.padding(start = Space.x1, bottom = Space.x3),
+                )
+            }
             Group(title = "Players") {
-                state.players.forEachIndexed { i, name ->
+                val members = party.members.ifEmpty { state.players.mapIndexed { i, n -> dev.david.tessel.platform.net.Member(n, Looks.starting(i), LobbyStatus.NOT_READY) } }
+                members.forEachIndexed { i, m ->
                     if (i > 0) Divider()
-                    PlayerRow(name, if (i == 0) "Host" else if (name == lobby.myName) "You" else null)
+                    val label = when {
+                        i == 0 -> "Host"
+                        i == party.me -> "You, ${statusLabel(m.status).lowercase()}"
+                        else -> statusLabel(m.status)
+                    }
+                    MemberRow(m.look, m.name, label, strong = i > 0 && m.status == LobbyStatus.READY)
                 }
             }
             Spacer(Modifier.height(Space.x3))

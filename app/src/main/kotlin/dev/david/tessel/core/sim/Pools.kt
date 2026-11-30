@@ -105,6 +105,12 @@ class PlayerState {
     fun wealth(p: Int) = Upgrades.of(Upgrades.WEALTH).step * levels[p][Upgrades.WEALTH]
     fun magnet(p: Int) = scaled(p, Upgrades.MAGNET, Balance.MAGNET_RADIUS) * if (has(p, Perks.MAGNET_CORE)) 2f else 1f
     fun bulletRadius(p: Int) = scaled(p, Upgrades.CALIBER, Balance.BULLET_RADIUS)
+    fun critChance(p: Int) = Upgrades.of(Upgrades.CRIT).step * levels[p][Upgrades.CRIT]
+    fun knockback(p: Int) = 1f + Upgrades.of(Upgrades.KNOCKBACK).step * levels[p][Upgrades.KNOCKBACK]
+    fun dodgeChance(p: Int) = Upgrades.of(Upgrades.DODGE).step * levels[p][Upgrades.DODGE]
+
+    /** Ticks toward the next pip Regeneration heals. */
+    val mend = IntArray(MAX_PLAYERS)
 
     private fun scaled(p: Int, upgrade: Int, base: Float) = base * (1f + Upgrades.of(upgrade).step * levels[p][upgrade])
 
@@ -139,6 +145,7 @@ class PlayerState {
             perks[i] = 0
             windUsed[i] = false
             sinceHit[i] = OVERCLOCK_TICKS
+            mend[i] = 0
             surge[i] = 0
             stun[i] = 0
         }

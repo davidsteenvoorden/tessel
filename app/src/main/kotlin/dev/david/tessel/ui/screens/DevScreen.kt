@@ -245,7 +245,7 @@ private fun ActionLine(title: String, detail: String, enabled: Boolean = true, o
 }
 
 @Composable
-private fun Nudge(label: String, onClick: () -> Unit) {
+internal fun Nudge(label: String, onClick: () -> Unit) {
     val c = Theme.colors
     val source = remember { MutableInteractionSource() }
     Box(

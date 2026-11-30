@@ -2,6 +2,9 @@ package dev.david.tessel.core.net
 
 import dev.david.tessel.core.content.Bestiary
 import dev.david.tessel.core.content.Difficulty
+import dev.david.tessel.core.content.Upgrades
+import dev.david.tessel.core.content.LobbyStatus
+import dev.david.tessel.core.content.Looks
 import dev.david.tessel.core.sim.Events
 import dev.david.tessel.core.sim.MAX_PLAYERS
 import dev.david.tessel.core.sim.Phase
@@ -172,7 +175,32 @@ class ProtocolTest {
         assertEquals(Difficulty.HARD.ordinal, start.difficulty)
         assertEquals(3, start.you)
         assertEquals(5, start.players)
-        assertEquals(listOf("A71", "Pixel", "Tab"), Wire.readRoster(Wire.roster(listOf("A71", "Pixel", "Tab"))))
+    }
+
+    @Test
+    fun rosterCarriesLooksStatusesAndDuelRules() {
+        val looks = intArrayOf(Looks.pack(0, 8, 1), Looks.pack(3, 2, 0), Looks.pack(4, 11, 9))
+        val statuses = intArrayOf(LobbyStatus.READY, LobbyStatus.CUSTOMIZING, LobbyStatus.NOT_READY)
+        val r = Wire.readRoster(Wire.roster(Wire.Roster(listOf("A71", "Pixel", "Tab"), looks, statuses, 2, true, 3, 1, 5)))
+        assertEquals(listOf("A71", "Pixel", "Tab"), r.names)
+        assertTrue(looks.contentEquals(r.looks))
+        assertTrue(statuses.contentEquals(r.statuses))
+        assertEquals(2, r.you)
+        assertTrue(r.duel)
+        assertEquals(3, r.rounds)
+        assertEquals(1, r.health)
+        assertEquals(5, r.budget)
+    }
+
+    @Test
+    fun profileIsSmallAndRoundTrips() {
+        val loadout = IntArray(Upgrades.count).also { it[Upgrades.MULTISHOT] = 3; it[Upgrades.DODGE] = 2 }
+        val bytes = Wire.profile(Looks.pack(2, 5, 7), LobbyStatus.READY, loadout)
+        assertTrue(bytes.size < 32)
+        val p = Wire.readProfile(bytes, Upgrades.count)
+        assertEquals(Looks.pack(2, 5, 7), p.look)
+        assertEquals(LobbyStatus.READY, p.status)
+        assertTrue(loadout.contentEquals(p.loadout))
     }
 
     @Test

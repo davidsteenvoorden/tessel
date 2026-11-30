@@ -28,12 +28,16 @@ import com.google.android.gms.nearby.connection.PayloadCallback
 import com.google.android.gms.nearby.connection.PayloadTransferUpdate
 import com.google.android.gms.nearby.connection.Strategy
 import dev.david.tessel.core.content.Difficulty
+import dev.david.tessel.core.content.LobbyStatus
+import dev.david.tessel.core.content.Looks
+import dev.david.tessel.core.content.Upgrades
 import dev.david.tessel.core.net.Direct
 import dev.david.tessel.core.net.LocalAddress
 import dev.david.tessel.core.net.Pipe
 import dev.david.tessel.core.net.Wire
 import dev.david.tessel.core.sim.Checkpoint
 import dev.david.tessel.core.sim.DuelSetup
+import dev.david.tessel.core.sim.Loadout
 import dev.david.tessel.core.sim.MAX_PLAYERS
 import dev.david.tessel.platform.game.GameSurfaceView
 import dev.david.tessel.platform.game.Mode
@@ -45,6 +49,32 @@ import java.net.Inet4Address
 import java.net.Socket
 import java.security.SecureRandom
 import java.util.concurrent.Executors
+
+/** One person in the lobby, as everyone's phone shows them. */
+data class Member(val name: String, val look: Int, val status: Int)
+
+/**
+ * The people in the lobby and what they chose, before the game starts. The
+ * duel rules come from the host; [myLook], [myStatus] and [myLoadout] are this phone's own.
+ */
+data class Party(
+    val members: List<Member> = emptyList(),
+    /** This phone's place in [members]. */
+    val me: Int = 0,
+    val duel: Boolean = false,
+    /** Indexes into [DuelSetup.TARGETS], [DuelSetup.HEALTH] and [DuelSetup.BUDGETS]. */
+    val rounds: Int = 1,
+    val health: Int = 2,
+    val budget: Int = 2,
+    val myLook: Int = Looks.starting(0),
+    val myStatus: Int = LobbyStatus.NOT_READY,
+    val myLoadout: List<Int> = List(Upgrades.count) { 0 },
+) {
+    val budgetPoints get() = DuelSetup.BUDGETS[budget]
+
+    /** Looks other people have, which this phone may not take. */
+    val takenByOthers get() = members.filterIndexed { k, _ -> k != me }.map { it.look }
+}
 
 data class FoundGame(val endpointId: String, val name: String, val code: String)
 
@@ -118,6 +148,11 @@ class CoopLobby(private val activity: ComponentActivity, private val game: GameS
 
         /** It was sent this host's phone-to-phone group, so it is not sent again. */
         var grouped = false
+
+        // Its choices in the lobby.
+        var look = 0
+        var status = LobbyStatus.NOT_READY
+        val loadout = IntArray(Upgrades.count)
     }
 
     // Host side: seats 1..7, by player number once the game starts.
@@ -156,6 +191,26 @@ class CoopLobby(private val activity: ComponentActivity, private val game: GameS
     private var resuming: Checkpoint? = null
     @Volatile private var seatIds = LongArray(MAX_PLAYERS)
     @Volatile private var seatNames = Array(MAX_PLAYERS) { "" }
+
+    // Lobby choices. Looks and loadouts are kept on this phone for next time.
+    private val prefs = activity.getSharedPreferences("tessel", android.content.Context.MODE_PRIVATE)
+    private var myLook = Looks.clean(prefs.getInt(KEY_LOOK, Looks.starting(0)))
+    private var myStatus = LobbyStatus.NOT_READY
+    private val myLoadout = IntArray(Upgrades.count).also { lv ->
+        prefs.getString(KEY_LOADOUT, null)?.split(',')?.forEachIndexed { k, v -> if (k < lv.size) lv[k] = v.toIntOrNull() ?: 0 }
+    }
+
+    // Host: the duel rules, as indexes into the [DuelSetup] tables.
+    private var duelOn = false
+    private var duelRounds = 1
+    private var duelHealth = 2
+    private var duelBudget = 2
+
+    // Joining side: everyone's looks by player number, from the host's last roster.
+    private var lastLooks = IntArray(0)
+
+    private val partyFlow = MutableStateFlow(Party(myLook = myLook, myLoadout = myLoadout.toList()))
+    val party: StateFlow<Party> = partyFlow
 
     // Joining side: everyone's names by player number, from the host's last roster.
     private var lastRoster: List<String> = emptyList()
@@ -267,6 +322,7 @@ class CoopLobby(private val activity: ComponentActivity, private val game: GameS
         hosting = true
         code = newCode()
         publishHosting()
+        broadcastRoster()
         advertise()
         updateTap()
     }
@@ -297,7 +353,7 @@ class CoopLobby(private val activity: ComponentActivity, private val game: GameS
     }
 
     /** Host only: starts the run on every phone. */
-    fun start(difficulty: Difficulty, duel: DuelSetup? = null) {
+    fun start(difficulty: Difficulty) {
         if (!hosting || playing) return
         resuming?.let {
             startSaved(it)
@@ -315,8 +371,13 @@ class CoopLobby(private val activity: ComponentActivity, private val game: GameS
         val names = listOf(myName) + taken.map { it.name }
         seatNames = Array(MAX_PLAYERS) { names.getOrElse(it) { "" } }
         seatIds = LongArray(MAX_PLAYERS) { if (it == 0) myId else seats[it]?.id ?: 0L }
-        broadcastRoster(names)
+        broadcastPlayers(names)
         game.names = names
+        game.looks = looksByPlayer(players)
+        val duel = if (duelOn) duelSetup().also { d ->
+            myLoadout.copyInto(d.loadouts[0])
+            for (k in 1 until players) seats[k]?.loadout?.copyInto(d.loadouts[k])
+        } else null
         stateFlow.value = LobbyState.Playing(host = true)
         game.startCoopHost(toPlayers, difficulty, players, duel)
         for (k in 1 until players) offerDirect(k)
@@ -340,8 +401,9 @@ class CoopLobby(private val activity: ComponentActivity, private val game: GameS
                 else -> 0L
             }
         }
-        broadcastRoster(names)
+        broadcastPlayers(names)
         game.names = names
+        game.looks = looksByPlayer(cp.players)
         stateFlow.value = LobbyState.Playing(host = true)
         game.continueCoopHost(toPlayers, cp, seated)
         for (k in 1 until cp.players) if (seated[k]) offerDirect(k)
@@ -382,6 +444,7 @@ class CoopLobby(private val activity: ComponentActivity, private val game: GameS
     }
 
     private fun reset() {
+        myStatus = LobbyStatus.NOT_READY
         closePipes()
         resuming = null
         stopLooking()
@@ -438,10 +501,137 @@ class CoopLobby(private val activity: ComponentActivity, private val game: GameS
         stateFlow.value = LobbyState.Hosting(code, names, problem, tapped, resume)
     }
 
-    /** [names] by player number, host first; by default everyone in the lobby. */
-    private fun broadcastRoster(names: List<String> = listOf(myName) + seats.filterNotNull().filter { it.connected }.map { it.name }) {
-        val bytes = Wire.roster(names)
-        for (s in seats) if (s != null && s.connected) s.endpoint?.let { nearby.sendPayload(it, Payload.fromBytes(bytes)) }
+    /** Everyone in the lobby, host first, then seats in order: to every phone, and to this phone's own screen. */
+    private fun broadcastRoster() {
+        val order = ArrayList<Int>()
+        order += 0
+        for (k in 1 until MAX_PLAYERS) if (seats[k]?.connected == true) order += k
+        send(order.map { if (it == 0) myName else seats[it]!!.name }, order)
+    }
+
+    /** At the start of a run: [names] by player number, every seat in its place. */
+    private fun broadcastPlayers(names: List<String>) = send(names, names.indices.toList())
+
+    private fun send(names: List<String>, order: List<Int>) {
+        val looks = IntArray(order.size) { lookOf(order[it]) }
+        val statuses = IntArray(order.size) { i -> if (order[i] == 0) LobbyStatus.READY else seats[order[i]]?.status ?: LobbyStatus.NOT_READY }
+        for ((i, k) in order.withIndex()) {
+            if (k == 0) continue
+            val to = seats[k]?.takeIf { it.connected }?.endpoint ?: continue
+            val bytes = Wire.roster(Wire.Roster(names, looks, statuses, i, duelOn, duelRounds, duelHealth, duelBudget))
+            nearby.sendPayload(to, Payload.fromBytes(bytes))
+        }
+        if (hosting) {
+            partyFlow.value = Party(
+                members = names.indices.map { Member(names[it], looks[it], statuses[it]) },
+                me = 0,
+                duel = duelOn,
+                rounds = duelRounds,
+                health = duelHealth,
+                budget = duelBudget,
+                myLook = myLook,
+                myStatus = myStatus,
+                myLoadout = myLoadout.toList(),
+            )
+        }
+    }
+
+    private fun lookOf(player: Int) = if (player == 0) myLook else seats.getOrNull(player)?.look ?: Looks.starting(player)
+
+    private fun looksByPlayer(players: Int) = IntArray(MAX_PLAYERS) { if (it < players) lookOf(it) else Looks.starting(it) }
+
+    private fun duelSetup() = DuelSetup(DuelSetup.TARGETS[duelRounds], DuelSetup.HEALTH[duelHealth], DuelSetup.BUDGETS[duelBudget])
+
+    // Lobby choices, from this phone's screen.
+
+    /** Takes [look] for this phone's player, or the nearest one nobody else has. */
+    fun setLook(look: Int) {
+        val taken = if (hosting) (1 until MAX_PLAYERS).mapNotNull { k -> seats[k]?.takeIf { it.connected }?.look } else partyFlow.value.takenByOthers
+        myLook = Looks.free(look, taken)
+        prefs.edit().putInt(KEY_LOOK, myLook).apply()
+        shareChoices()
+    }
+
+    fun setStatus(status: Int) {
+        if (myStatus == status) return
+        myStatus = status
+        shareChoices()
+    }
+
+    /** Sets one upgrade of this phone's duel loadout, kept within the budget. */
+    fun setLoadout(upgrade: Int, level: Int) {
+        if (!Loadout.allowed(upgrade)) return
+        val budget = DuelSetup.BUDGETS[if (hosting) duelBudget else partyFlow.value.budget]
+        val before = myLoadout[upgrade]
+        myLoadout[upgrade] = level.coerceIn(0, Upgrades.of(upgrade).maxLevel)
+        if (Loadout.left(myLoadout, budget) < 0) myLoadout[upgrade] = before
+        prefs.edit().putString(KEY_LOADOUT, myLoadout.joinToString(",")).apply()
+        shareChoices()
+    }
+
+    /** Host only: the duel switch and its rules, as indexes into the [DuelSetup] tables. */
+    fun setDuel(on: Boolean, rounds: Int, health: Int, budget: Int) {
+        if (!hosting || playing) return
+        duelOn = on
+        duelRounds = rounds.coerceIn(0, DuelSetup.TARGETS.size - 1)
+        duelHealth = health.coerceIn(0, DuelSetup.HEALTH.size - 1)
+        duelBudget = budget.coerceIn(0, DuelSetup.BUDGETS.size - 1)
+        Loadout.clamp(myLoadout, DuelSetup.BUDGETS[duelBudget])
+        for (s in seats) s?.let { Loadout.clamp(it.loadout, DuelSetup.BUDGETS[duelBudget]) }
+        broadcastRoster()
+    }
+
+    /** Host: everyone sees the change. Joining phone: tells the host, and shows it here at once. */
+    private fun shareChoices() {
+        if (playing) return
+        if (hosting) {
+            broadcastRoster()
+            return
+        }
+        val now = partyFlow.value
+        val members = now.members.mapIndexed { k, m -> if (k == now.me) m.copy(look = myLook, status = myStatus) else m }
+        partyFlow.value = now.copy(members = members, myLook = myLook, myStatus = myStatus, myLoadout = myLoadout.toList())
+        val to = hostEndpoint ?: return
+        nearby.sendPayload(to, Payload.fromBytes(Wire.profile(myLook, myStatus, myLoadout)))
+    }
+
+    /** Host: a joining phone's choices. Its look is kept only if nobody else has it. */
+    private fun profileFrom(seatNo: Int, p: Wire.Profile) {
+        val seat = seats.getOrNull(seatNo) ?: return
+        if (playing) return
+        val taken = (0 until MAX_PLAYERS).filter { it != seatNo && (it == 0 || seats[it]?.connected == true) }.map { lookOf(it) }
+        seat.look = Looks.free(p.look, taken)
+        seat.status = p.status.coerceIn(LobbyStatus.NOT_READY, LobbyStatus.READY)
+        p.loadout.copyInto(seat.loadout)
+        Loadout.clamp(seat.loadout, DuelSetup.BUDGETS[duelBudget])
+        broadcastRoster()
+    }
+
+    /** Joining side: the host's roster, with this phone's look as the host settled it. */
+    private fun rosterIn(r: Wire.Roster) {
+        lastRoster = r.names
+        lastLooks = r.looks
+        if (playing) return
+        val mine = r.looks.getOrNull(r.you)
+        if (mine != null && mine != myLook) {
+            myLook = mine
+            prefs.edit().putInt(KEY_LOOK, myLook).apply()
+        }
+        val budget = r.budget.coerceIn(0, DuelSetup.BUDGETS.size - 1)
+        val before = myLoadout.copyOf()
+        Loadout.clamp(myLoadout, DuelSetup.BUDGETS[budget])
+        partyFlow.value = Party(
+            members = r.names.indices.map { Member(r.names[it], r.looks[it], r.statuses[it]) },
+            me = r.you,
+            duel = r.duel,
+            rounds = r.rounds.coerceIn(0, DuelSetup.TARGETS.size - 1),
+            health = r.health.coerceIn(0, DuelSetup.HEALTH.size - 1),
+            budget = budget,
+            myLook = myLook,
+            myStatus = myStatus,
+            myLoadout = myLoadout.toList(),
+        )
+        if (!before.contentEquals(myLoadout)) shareChoices()
     }
 
     private fun seatOf(endpointId: String): Int {
@@ -508,7 +698,11 @@ class CoopLobby(private val activity: ComponentActivity, private val game: GameS
                 return
             }
             arriving[endpointId] = seat
-            if (seats[seat] == null) seats[seat] = Seat(null, name, id).apply { connected = false }
+            if (seats[seat] == null) seats[seat] = Seat(null, name, id).apply {
+                connected = false
+                val taken = (0 until MAX_PLAYERS).filter { it == 0 || seats[it]?.connected == true }.map { lookOf(it) }
+                look = Looks.free(Looks.starting(seat), taken)
+            }
             nearby.acceptConnection(endpointId, payloads)
         }
 
@@ -559,6 +753,8 @@ class CoopLobby(private val activity: ComponentActivity, private val game: GameS
                 stateFlow.value = LobbyState.Playing(host = false)
             } else {
                 stateFlow.value = LobbyState.Joined(hostName, code, listOf(hostName, myName))
+                myStatus = LobbyStatus.NOT_READY
+                shareChoices()
             }
         }
 
@@ -619,11 +815,12 @@ class CoopLobby(private val activity: ComponentActivity, private val game: GameS
             val bytes = payload.asBytes() ?: return
             when (Wire.typeOf(bytes)) {
                 Wire.ROSTER -> {
-                    val names = Wire.readRoster(bytes)
-                    lastRoster = names
+                    val roster = Wire.readRoster(bytes)
+                    rosterIn(roster)
                     val now = stateFlow.value
-                    if (now is LobbyState.Joined) stateFlow.value = now.copy(players = names)
+                    if (now is LobbyState.Joined) stateFlow.value = now.copy(players = roster.names)
                 }
+                Wire.PROFILE -> if (hosting) profileFrom(seatOf(endpointId), Wire.readProfile(bytes, Upgrades.count))
                 Wire.START -> {
                     if (playing) {
                         // Play Again on the host: same game, new run.
@@ -634,6 +831,7 @@ class CoopLobby(private val activity: ComponentActivity, private val game: GameS
                     mySeat = start.you
                     playing = true
                     game.names = lastRoster
+                    game.looks = IntArray(MAX_PLAYERS) { lastLooks.getOrElse(it) { Looks.starting(it) } }
                     stateFlow.value = LobbyState.Playing(host = false)
                     game.startCoopClient(toHost, start.you, start.players)
                     savedOffer?.let {
@@ -1119,6 +1317,8 @@ class CoopLobby(private val activity: ComponentActivity, private val game: GameS
 
         /** A broken direct link is offered again after this long, a few times per connection. */
         const val DIRECT_RETRY_MS = 3000L
+        const val KEY_LOOK = "look"
+        const val KEY_LOADOUT = "duel_loadout"
         const val DIRECT_TRIES = 4
     }
 }

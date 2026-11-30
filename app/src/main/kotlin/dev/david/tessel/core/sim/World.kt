@@ -254,6 +254,7 @@ class World(seed: Long = 1L) {
         for (i in 0 until enemies.count) if (!Bestiary.of(enemies.type[i]).boss) grid.insert(i, enemies.x[i], enemies.y[i])
         separateEnemies()
         moveBullets()
+        if (duel.on) Clash.run(bullets, bullets)
         if (duel.on) duelStep()
         moveHostile()
         touchPlayers()
@@ -455,7 +456,7 @@ class World(seed: Long = 1L) {
         val e = enemies
         for (j in 0 until e.count) {
             if (e.id[j] and 0xFFFF != id16 || e.hp[j] <= 0f) continue
-            damageEnemy(j, players.damage(p), ux, uy, p)
+            damageEnemy(j, critical(p, players.damage(p)), ux, uy, p)
             return
         }
     }
@@ -612,6 +613,19 @@ class World(seed: Long = 1L) {
         events.add(Events.RUN_OVER, 1)
     }
 
+    /** Regeneration: a hurt, standing player heals a pip every so often. */
+    private fun mend(p: Int, standing: Boolean) {
+        val pl = players
+        val every = Upgrades.regenSeconds(pl.levels[p][Upgrades.REGEN])
+        if (every <= 0f || !standing || pl.hp[p] >= pl.maxHp[p]) {
+            pl.mend[p] = 0
+            return
+        }
+        if (++pl.mend[p] < (every * TICK_HZ).toInt()) return
+        pl.mend[p] = 0
+        pl.hp[p]++
+    }
+
     private fun updatePlayer(p: Int, input: PlayerInput) {
         val pl = players
         val standing = pl.alive(p)
@@ -621,6 +635,7 @@ class World(seed: Long = 1L) {
         if (pl.hurt[p] > 0) pl.hurt[p]--
         if (pl.sinceHit[p] < OVERCLOCK_TICKS) pl.sinceHit[p]++
         if (pl.surge[p] > 0) pl.surge[p]--
+        mend(p, standing)
         val stunned = pl.stun[p] > 0
         if (stunned) pl.stun[p]--
 
@@ -683,18 +698,12 @@ class World(seed: Long = 1L) {
         duel.target = setup.target
         spawning = false
         val pl = players
-        val p = setup.power
         for (i in 0 until playerCount) {
-            pl.maxHp[i] = setup.hp
-            pl.hp[i] = setup.hp
-            if (p == 0) continue
             val lv = pl.levels[i]
-            lv[Upgrades.FIRE_RATE] = p * 3
-            lv[Upgrades.VELOCITY] = p * 2
-            lv[Upgrades.RANGE] = p * 2
-            lv[Upgrades.SPEED] = p * 2
-            lv[Upgrades.CALIBER] = p * 2
-            lv[Upgrades.MULTISHOT] = p
+            setup.loadouts[i].copyInto(lv)
+            Loadout.clamp(lv, setup.budget)
+            pl.maxHp[i] = setup.hp + lv[Upgrades.MAX_HEALTH]
+            pl.hp[i] = pl.maxHp[i]
         }
         layoutDuel()
     }
@@ -929,7 +938,15 @@ class World(seed: Long = 1L) {
     private fun hitEnemy(j: Int, bullet: Int) {
         val b = bullets
         val speed = sqrt(b.vx[bullet] * b.vx[bullet] + b.vy[bullet] * b.vy[bullet])
-        damageEnemy(j, b.damage[bullet], b.vx[bullet] / speed, b.vy[bullet] / speed, b.owner[bullet])
+        val owner = b.owner[bullet]
+        val dmg = if (owner in 0 until playerCount) critical(owner, b.damage[bullet]) else b.damage[bullet]
+        damageEnemy(j, dmg, b.vx[bullet] / speed, b.vy[bullet] / speed, owner)
+    }
+
+    /** Critical Hit: now and then a bullet lands for double. */
+    private fun critical(p: Int, damage: Float): Float {
+        val chance = players.critChance(p)
+        return if (chance > 0f && rng.nextFloat() < chance) damage * Balance.CRIT_MULTIPLIER else damage
     }
 
     internal fun damageEnemy(j: Int, damage: Float, ux: Float, uy: Float, owner: Int) {
@@ -947,8 +964,9 @@ class World(seed: Long = 1L) {
         if (owner in 0 until playerCount) players.dealt[owner] += min(dealt, max(e.hp[j], 0f))
         e.hp[j] -= dealt
         e.flash[j] = FLASH_TICKS
-        e.kx[j] += ux * Balance.KNOCKBACK / def.mass
-        e.ky[j] += uy * Balance.KNOCKBACK / def.mass
+        val shove = Balance.KNOCKBACK * (if (owner in 0 until playerCount) players.knockback(owner) else 1f) / def.mass
+        e.kx[j] += ux * shove
+        e.ky[j] += uy * shove
         if (e.hp[j] > 0f) {
             events.add(Events.ENEMY_HIT, e.type[j], e.x[j], e.y[j], ux, uy)
             return
@@ -1081,6 +1099,13 @@ class World(seed: Long = 1L) {
         val pl = players
         val px = pl.x[p]
         val py = pl.y[p]
+        val dodge = pl.dodgeChance(p)
+        if (dodge > 0f && rng.nextFloat() < dodge) {
+            // Dodge: the hit misses, and a short grace stops the same touch from trying again at once.
+            pl.invuln[p] = INVULN_TICKS / 2
+            events.add(Events.DODGED, p, px, py)
+            return
+        }
         pl.sinceHit[p] = 0
         if (!practice && !invincible) {
             val by = Cause.type(cause)

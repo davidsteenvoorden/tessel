@@ -1,5 +1,6 @@
 package dev.david.tessel.core.sim
 
+import dev.david.tessel.core.content.Upgrades
 import dev.david.tessel.core.net.Echo
 import dev.david.tessel.core.net.MAX_MESSAGE
 import dev.david.tessel.core.net.Protocol
@@ -15,9 +16,9 @@ import org.junit.Test
 class DuelTest {
     private val inputs = Array(2) { PlayerInput() }
 
-    private fun duel(target: Int = 2, hp: Int = 3, power: Int = 0): World {
+    private fun duel(target: Int = 2, hp: Int = 3, budget: Int = 0, setup: (DuelSetup) -> Unit = {}): World {
         val w = World(seed = 5)
-        w.startDuel(2, 5, DuelSetup(target, hp, power))
+        w.startDuel(2, 5, DuelSetup(target, hp, budget).also(setup))
         // Close enough for a plain shot to land.
         w.players.x[0] = 700f; w.players.y[0] = 360f
         w.players.x[1] = 900f; w.players.y[1] = 360f
@@ -121,5 +122,90 @@ class DuelTest {
         val spots = (0 until 3).map { DuelSpawn.x(it, 3) to DuelSpawn.y(it, 3) }
         assertEquals(3, spots.toSet().size)
         assertTrue(DuelSpawn.aimX(0, 2) > 0f)
+    }
+
+    @Test
+    fun eachPlayerGetsTheirOwnLoadoutWithinTheBudget() {
+        val w = duel(hp = 3, budget = 5) { d ->
+            d.loadouts[0][Upgrades.MULTISHOT] = 2
+            d.loadouts[0][Upgrades.MAX_HEALTH] = 2
+            d.loadouts[1][Upgrades.FIRE_RATE] = 9
+            d.loadouts[1][Upgrades.DAMAGE] = 4
+        }
+        assertEquals(2, w.players.levels[0][Upgrades.MULTISHOT])
+        assertEquals(5, w.players.maxHp[0])
+        assertEquals(5, w.players.hp[0])
+        // Over budget is trimmed, and Damage does nothing between players so it is dropped.
+        assertEquals(5, w.players.levels[1][Upgrades.FIRE_RATE])
+        assertEquals(0, w.players.levels[1][Upgrades.DAMAGE])
+        assertEquals(3, w.players.maxHp[1])
+    }
+
+    @Test
+    fun shotsFromTwoPlayersCancelInADuel() {
+        val w = duel()
+        val b = w.bullets
+        b.add(1, 800f, 360f, 900f, 0f, 60, 1f, 6f, 0, 0)
+        b.add(2, 808f, 360f, -900f, 0f, 60, 1f, 6f, 0, 1)
+        Clash.run(b, b)
+        assertEquals(0, b.life[0])
+        assertEquals(0, b.life[1])
+    }
+
+    @Test
+    fun fastShotsCannotSlipPastEachOther() {
+        val w = duel()
+        val b = w.bullets
+        // They crossed during the last tick: now 40 apart, but moving apart.
+        b.add(1, 840f, 360f, 1200f, 0f, 60, 1f, 4f, 0, 0)
+        b.add(2, 800f, 360f, -1200f, 0f, 60, 1f, 4f, 0, 1)
+        Clash.run(b, b)
+        assertEquals(0, b.life[0])
+        assertEquals(0, b.life[1])
+    }
+
+    @Test
+    fun pierceSurvivesAMeetingAndShotsOfOnePlayerNeverCancel() {
+        val w = duel()
+        val b = w.bullets
+        b.add(1, 800f, 360f, 900f, 0f, 60, 1f, 6f, 1, 0)
+        b.add(2, 810f, 360f, -900f, 0f, 60, 1f, 6f, 0, 1)
+        b.add(3, 805f, 362f, 900f, 0f, 60, 1f, 6f, 0, 0)
+        Clash.run(b, b)
+        assertEquals(60, b.life[0])
+        assertEquals(0, b.pierce[0])
+        assertEquals(0, b.life[1])
+        assertEquals(60, b.life[2])
+    }
+
+    @Test
+    fun shotsDoNotCancelOutsideADuel() {
+        val w = World(seed = 5)
+        w.reset(players = 2, seed = 5)
+        val inputs2 = Array(2) { PlayerInput() }
+        w.players.x[0] = 400f; w.players.y[0] = 360f
+        w.players.x[1] = 900f; w.players.y[1] = 360f
+        inputs2[0].aimX = 1f; inputs2[0].fire = true
+        inputs2[1].aimX = -1f; inputs2[1].fire = true
+        var most = 0
+        repeat(40) {
+            w.step(inputs2)
+            most = maxOf(most, w.bullets.count)
+        }
+        // Both streams keep flying through each other.
+        assertTrue(most >= 4)
+        assertFalse(w.duel.on)
+    }
+
+    @Test
+    fun loadoutClampKeepsToTheBudget() {
+        val lv = IntArray(Upgrades.count)
+        lv[Upgrades.SPEED] = 30
+        lv[Upgrades.CALIBER] = 4
+        Loadout.clamp(lv, 10)
+        assertEquals(10, Loadout.spent(lv))
+        assertEquals(Upgrades.of(Upgrades.SPEED).maxLevel, lv[Upgrades.SPEED])
+        Loadout.clamp(lv, DuelSetup.UNLIMITED)
+        assertEquals(10, Loadout.spent(lv))
     }
 }

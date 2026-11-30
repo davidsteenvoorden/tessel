@@ -19,8 +19,8 @@ android {
         applicationId = "dev.david.tessel"
         minSdk = 26
         targetSdk = 37
-        versionCode = 22
-        versionName = "1.1"
+        versionCode = 23
+        versionName = "1.2"
         resValue("string", "app_name", "Tessel")
     }
 
