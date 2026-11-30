@@ -70,6 +70,19 @@ class DirectTest {
     }
 
     @Test
+    fun heldMessagesGoThroughWhenTheWordNeverComes() {
+        // The other side's switch through Nearby is lost: the pipe must not hold the game back for good.
+        val e = connect()
+        e.host.open()
+        for (k in 1..3) e.host.send(byteArrayOf(k.toByte()), latest = false)
+        for (k in 1..3) assertEquals(k.toByte(), e.atClient.poll(Pipe.HOLD_MS + 1500L, MILLISECONDS)!![0])
+        e.host.send(byteArrayOf(9), latest = false)
+        assertEquals(9.toByte(), e.atClient.poll(2, SECONDS)!![0])
+        e.host.close()
+        e.client.close()
+    }
+
+    @Test
     fun closingOneEndClosesTheOther() {
         val gone = CountDownLatch(1)
         val e = connect(clientClosed = gone)

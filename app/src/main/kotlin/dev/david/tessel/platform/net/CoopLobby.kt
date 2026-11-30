@@ -1125,7 +1125,16 @@ class CoopLobby(private val activity: ComponentActivity, private val game: GameS
         if (earlyOn == token) {
             earlyOn = 0L
             hostSwitched(token)
+            return
         }
+        // The host has switched already, and its word through Nearby can get stuck while the
+        // phones' Wi-Fi changes. Waiting on it for good would freeze the game, so stop waiting.
+        main.postDelayed({
+            if (pendingPipe === pipe && !pipe.isClosed) {
+                Log.d(TAG, "direct: no word from the host through Nearby, switching anyway")
+                hostSwitched(token)
+            }
+        }, Pipe.HOLD_MS)
     }
 
     /** The host's last message through Nearby. Take its pipe messages from here on, and switch this side too. */

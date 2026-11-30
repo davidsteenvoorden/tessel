@@ -23,7 +23,10 @@ import java.util.concurrent.atomic.AtomicBoolean
  *
  * Messages that arrive before [open] is called are held back. That lets the
  * switch from Nearby wait until everything sent the old way has been handled,
- * so nothing is seen out of order.
+ * so nothing is seen out of order. The hold lasts at most [HOLD_MS]: when the
+ * other side's word through Nearby is late or lost (Nearby can stall while
+ * the phones' Wi-Fi changes), the pipe opens anyway rather than sit on every
+ * message for good.
  */
 class Pipe(
     private val socket: Socket,
@@ -36,12 +39,14 @@ class Pipe(
     private val closed = AtomicBoolean(false)
 
     private val gate = Any()
-    private var opened = false
+    @Volatile private var opened = false
     private val held = ArrayList<ByteArray>()
+    private var holdUntil = 0L
 
     val isClosed: Boolean get() = closed.get()
 
     fun start() {
+        holdUntil = System.nanoTime() + HOLD_MS * 1_000_000L
         socket.soTimeout = SILENCE_MS
         Thread(::readLoop, "pipe-in").apply { isDaemon = true }.start()
         Thread(::writeLoop, "pipe-out").apply { isDaemon = true }.start()
@@ -85,6 +90,7 @@ class Pipe(
             val input = DataInputStream(BufferedInputStream(socket.getInputStream(), BUFFER))
             while (!closed.get()) {
                 val n = input.readInt()
+                if (!opened && System.nanoTime() - holdUntil > 0) open()
                 if (n == 0) continue
                 if (n < 0 || n > MAX_FRAME) throw IOException("frame of $n bytes")
                 val bytes = ByteArray(n)
@@ -134,6 +140,9 @@ class Pipe(
     companion object {
         /** Nothing at all for this long, not even an empty message, means the other phone is gone. */
         const val SILENCE_MS = 2000
+
+        /** Messages are held back for at most this long while waiting for [open]. */
+        const val HOLD_MS = 1500L
 
         /** How long the writer stays quiet before sending an empty message. */
         const val KEEPALIVE_MS = 400L

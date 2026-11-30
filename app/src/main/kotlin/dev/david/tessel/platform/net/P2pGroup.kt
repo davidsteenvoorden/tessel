@@ -48,7 +48,7 @@ class P2pGroup(context: Context) {
         val m = manager
         val c = channel()
         if (!supported || m == null || c == null) return onFail("unsupported")
-        val name = "DIRECT-" + pick(LETTERS, 2) + "-Tessel"
+        val name = "DIRECT-" + pick(LETTERS, 2) + SUFFIX
         val passphrase = pick(LETTERS + DIGITS, PASSPHRASE_LENGTH)
         val config = WifiP2pConfig.Builder()
             .setNetworkName(name)
@@ -79,12 +79,31 @@ class P2pGroup(context: Context) {
                 onFail("not allowed: ${e.message}")
             }
         }
-        // A group left over from an earlier game would block a new one.
+        // This phone can be in one group at a time, and Nearby may be using one to carry the game
+        // already. Taking that down would cut the phones off from each other, so a group this
+        // phone leads is shared as it is. Only one of ours left from an earlier game is replaced.
         val clear = object : WifiP2pManager.ActionListener {
             override fun onSuccess() = create(0)
             override fun onFailure(reason: Int) = create(0)
         }
-        runCatching { m.removeGroup(c, clear) }.onFailure { create(0) }
+        try {
+            m.requestGroupInfo(c) { g ->
+                if (r != round) return@requestGroupInfo
+                val ownName = g?.networkName
+                val ownPass = g?.passphrase
+                when {
+                    g == null -> create(0)
+                    g.isGroupOwner && ownName != null && ownPass != null && !ownName.endsWith(SUFFIX) -> {
+                        Log.d(TAG, "group: sharing the one already up")
+                        onReady(ownName, ownPass)
+                    }
+                    g.isGroupOwner && ownName != null && ownName.endsWith(SUFFIX) -> runCatching { m.removeGroup(c, clear) }.onFailure { create(0) }
+                    else -> onFail("this phone is in another group")
+                }
+            }
+        } catch (e: SecurityException) {
+            onFail("not allowed: ${e.message}")
+        }
     }
 
     /** Joining phone: joins the host's group, and calls [onJoined] once this phone has an address in it. */
@@ -161,6 +180,7 @@ class P2pGroup(context: Context) {
 
     private companion object {
         const val TAG = "Tessel"
+        const val SUFFIX = "-Tessel"
         const val LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
         const val DIGITS = "23456789"
         const val PASSPHRASE_LENGTH = 12
